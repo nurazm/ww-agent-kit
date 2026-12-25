@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slot check</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 2rem; }
+  table { border-collapse: collapse; }
+  td, th { border: 1px solid #ccc; padding: 4px 8px; text-align: left; vertical-align: top; }
+  .pass { color: #067d17; font-weight: bold; }
+  .fail { color: #c00; font-weight: bold; }
+  #s8 p.light { color: rgb(0, 128, 0); }
+  #stage { position: absolute; left: -9999px; }
+</style>
+</head>
+<body>
+<h1>Slot check</h1>
+<p>Open this file in Chrome (or any current browser). Each row tests one rule of the <code>webwriter-slots</code> skill. All rows should say PASS. Nothing is sent anywhere.</p>
+<table><thead><tr><th>#</th><th>Rule</th><th>Result</th><th>Details</th></tr></thead><tbody id="rows"></tbody></table>
+<p id="summary"></p>
+<div id="stage"></div>
+<script type="module">
+const stage = document.getElementById("stage")
+const rows = []
+const check = (nr, rule, ok, details = "") => rows.push({ nr, rule, ok, details })
+const tick = () => new Promise((r) => setTimeout(r, 20))
+
+// a host with a given shadow template
+let n = 0
+function host(shadowHTML, lightHTML, css = "") {
+  const tag = `x-host-${++n}`
+  customElements.define(tag, class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = `<style>${css}</style>${shadowHTML}` }
+  })
+  const el = document.createElement(tag)
+  el.innerHTML = lightHTML
+  stage.append(el)
+  return el
+}
+const slot = (el, name) => el.shadowRoot.querySelector(name ? `slot[name="${name}"]` : "slot:not([name])")
+const rendered = (node) => node.getClientRects().length > 0
+
+// 1 only direct children are slotted
+{
+  const el = host(`<slot name="a"></slot>`, `<div><span slot="a" id="deep">deep</span></div><span slot="a" id="direct">direct</span>`)
+  const assigned = slot(el, "a").assignedElements().map((e) => e.id)
+  check(1, "Only direct children of the host are slotted; a grandchild with slot=\"a\" is not", assigned.join() === "direct", `assigned: ${assigned.join()}`)
+}
+// 2 default vs named slot
+{
+  const el = host(`<slot name="title"></slot><slot></slot>`, `<h2 slot="title">T</h2><p>P</p>`)
+  const t = slot(el, "title").assignedElements().map((e) => e.tagName)
+  const d = slot(el).assignedElements().map((e) => e.tagName)
+  check(2, "Children with slot=\"title\" go to the named slot, all others to the default slot", t.join() === "H2" && d.join() === "P", `title: ${t}, default: ${d}`)
+}
+// 3 unknown slot name
+{
+  const el = host(`<slot></slot>`, `<p slot="nope" id="lost">lost</p><p id="shown">shown</p>`)
+  const lost = el.querySelector("#lost")
+  check(3, "A child whose slot name has no matching <slot> is not rendered (but stays in the DOM)", !rendered(lost) && lost.assignedSlot === null && rendered(el.querySelector("#shown")), `rendered: ${rendered(lost)}, assignedSlot: ${lost.assignedSlot}`)
+}
+// 4 fallback content
+{
+  const empty = host(`<slot><span class="fb">fallback</span></slot>`, ``)
+  const filled = host(`<slot><span class="fb">fallback</span></slot>`, `<p>content</p>`)
+  const spaces = host(`<slot><span class="fb">fallback</span></slot>`, `   `)
+  const fb = (el) => rendered(el.shadowRoot.querySelector(".fb"))
+  check(4, "Fallback content shows only while nothing is assigned; whitespace text also counts as assigned", fb(empty) && !fb(filled) && !fb(spaces), `empty: ${fb(empty)}, with content: ${fb(filled)}, only whitespace: ${fb(spaces)}`)
+}
+// 5 text nodes go to the default slot
+{
+  const el = host(`<slot name="a"></slot><slot></slot>`, `hello`)
+  const d = slot(el).assignedNodes().map((x) => x.nodeType)
+  const a = slot(el, "a").assignedNodes().length
+  check(5, "Text nodes can only go to the default slot (they have no slot attribute)", d.join() === "3" && a === 0, `default: nodeTypes ${d}, named: ${a}`)
+}
+// 6 assignedNodes vs assignedElements, flatten, fallback
+{
+  const el = host(`<slot></slot>`, ` <p>a</p> `)
+  const nodes = slot(el).assignedNodes().length, elems = slot(el).assignedElements().length
+  const inner = `x-inner-${++n}`
+  customElements.define(inner, class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = `<slot></slot>` }
+  })
+  // outer passes its own children on: <inner><slot></slot></inner>
+  const outer = host(`<${inner}><slot id="pass"></slot></${inner}>`, `<p id="o">o</p>`)
+  const innerSlot = outer.shadowRoot.querySelector(inner).shadowRoot.querySelector("slot")
+  const plain = innerSlot.assignedElements().map((e) => e.tagName)
+  const flat = innerSlot.assignedElements({ flatten: true }).map((e) => e.id)
+  const none = host(`<slot><b>fb</b></slot>`, ``)
+  const fbFlat = slot(none).assignedElements({ flatten: true }).map((e) => e.tagName)
+  check(6, "assignedNodes() includes text, assignedElements() only elements; {flatten:true} follows nested slots and returns fallback when empty",
+    nodes === 3 && elems === 1 && plain.join() === "SLOT" && flat.join() === "o" && fbFlat.join() === "B" && slot(none).assignedElements().length === 0,
+    `nodes ${nodes}, elements ${elems}; nested: ${plain} → flatten: ${flat}; empty slot flatten: ${fbFlat}`)
+}
+// 7 slotchange
+{
+  const el = host(`<slot name="a"></slot><slot></slot>`, `<p id="c">x</p>`)
+  await tick()
+  let count = 0
+  el.shadowRoot.addEventListener("slotchange", () => count++)
+  el.querySelector("#c").textContent = "changed"; await tick()
+  const afterText = count
+  el.append(document.createElement("p")); await tick()
+  const afterAdd = count
+  el.querySelector("#c").slot = "a"; await tick()
+  const afterSlotAttr = count
+  check(7, "slotchange fires when children are added or their slot attribute changes, not when their content changes", afterText === 0 && afterAdd >= 1 && afterSlotAttr > afterAdd, `text change: ${afterText}, after add: ${afterAdd}, after slot attr: ${afterSlotAttr}`)
+}
+// 8 styling
+{
+  const el = host(`<slot></slot>`, `<p class="light">a <span>inner</span></p><p class="plain">b</p>`,
+    `::slotted(p) { color: rgb(255, 0, 0); text-decoration: underline; } ::slotted(span) { font-weight: 900; }`)
+  el.id = "s8"
+  const light = getComputedStyle(el.querySelector("p.light")).color
+  const plain = getComputedStyle(el.querySelector("p.plain")).color
+  const deco = getComputedStyle(el.querySelector("p.plain")).textDecorationLine
+  const span = getComputedStyle(el.querySelector("span")).fontWeight
+  check(8, "::slotted() styles top-level slotted elements only (not their descendants); a light DOM rule wins over ::slotted()",
+    plain === "rgb(255, 0, 0)" && deco.includes("underline") && light === "rgb(0, 128, 0)" && span !== "900",
+    `plain p: ${plain} ${deco}; p with light rule: ${light}; nested span weight: ${span}`)
+}
+// 9 events from slotted children
+{
+  const el = host(`<div id="wrap"><slot></slot></div>`, `<button>b</button>`)
+  let path = []
+  el.shadowRoot.querySelector("#wrap").addEventListener("click", (e) => { path = e.composedPath().map((x) => x.id || x.tagName || x.nodeName) })
+  el.querySelector("button").click()
+  check(9, "Events of slotted children pass through the slot and the shadow DOM around it (composedPath)", path[0] === "BUTTON" && path.includes("SLOT") && path.includes("wrap"), path.slice(0, 5).join(" → "))
+}
+// 10 two slots with the same name
+{
+  const el = host(`<slot name="a" id="first"></slot><slot name="a" id="second"></slot>`, `<p slot="a">x</p>`)
+  check(10, "With two slots of the same name, only the first one gets the children", el.shadowRoot.querySelector("#first").assignedElements().length === 1 && el.shadowRoot.querySelector("#second").assignedElements().length === 0)
+}
+
+const body = document.getElementById("rows")
+for (const r of rows) {
+  const tr = document.createElement("tr")
+  tr.innerHTML = `<td>${r.nr}</td><td></td><td class="${r.ok ? "pass" : "fail"}">${r.ok ? "PASS" : "FAIL"}</td><td></td>`
+  tr.children[1].textContent = r.rule
+  tr.children[3].textContent = r.details
+  body.append(tr)
+}
+const passed = rows.filter((r) => r.ok).length
+document.getElementById("summary").textContent = `${passed} of ${rows.length} passed (${navigator.userAgent.match(/(Chrome|Firefox|Safari)\/[\d.]+/)?.[0] ?? navigator.userAgent})`
+document.title = `Slot check: ${passed}/${rows.length}`
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "ww-agent-kit",
+  "description": "Skills and rules that turn a coding agent into a WebWriter agent for widget development.",
+  "author": {
+    "name": "Nura Zimmermann",
+    "email": "nura.zimmermann@rwth-aachen.de"
+  },
+  "license": "MIT",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "pi-package",
+    "agent-skills",
+    "webwriter"
+  ],
+  "pi": {
+    "extensions": [
+      "./.agents/pi/extension.ts"
+    ],
+    "skills": [
+      "./.agents/skills",
+      "./.agents/pi/skills"
+    ]
+  }
+}
